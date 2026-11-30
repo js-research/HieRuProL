@@ -19,35 +19,36 @@ import matplotlib as mpl
 import subprocess
 import sys
 
+
 def setup_jupyter_fonts():
     """专门为JupyterLab环境设置的字体配置 - 修复版本"""
-    
+
     # 方法1：直接设置matplotlib配置
     plt.rcParams['font.family'] = ['DejaVu Sans', 'Arial', 'Helvetica', 'sans-serif']
     plt.rcParams['axes.unicode_minus'] = False
-    
+
     # 在JupyterLab中特别设置
     plt.rcParams['figure.figsize'] = [10, 6]
     plt.rcParams['figure.dpi'] = 100
     plt.rcParams['savefig.dpi'] = 300
     plt.rcParams['font.size'] = 12
-    
+
     # 方法2：尝试不同的字体配置方法
     try:
         # 检查系统可用字体
         available_fonts = sorted([f.name for f in mpl.font_manager.fontManager.ttflist])
         print("可用的字体数量:", len(available_fonts))
-        
+
         # 优先使用英文字体，避免中文问题
         english_fonts = [
-            'DejaVu Sans', 
+            'DejaVu Sans',
             'Arial',
             'Helvetica',
             'Liberation Sans',
             'Bitstream Vera Sans',
             'sans-serif'
         ]
-        
+
         # 找到第一个可用的英文字体
         available_english_fonts = []
         for font_name in english_fonts:
@@ -55,7 +56,7 @@ def setup_jupyter_fonts():
             if any(font_name.lower() in f.lower() for f in available_fonts):
                 available_english_fonts.append(font_name)
                 print(f"✓ 找到英文字体: {font_name}")
-        
+
         if available_english_fonts:
             plt.rcParams['font.family'] = available_english_fonts
             print(f"✓ 已设置字体: {available_english_fonts[0]}")
@@ -65,7 +66,7 @@ def setup_jupyter_fonts():
             plt.rcParams['font.family'] = ['sans-serif']
             print("⚠ 使用默认sans-serif字体")
             return True
-            
+
     except Exception as e:
         print(f"字体设置过程中出现错误: {e}")
         # 使用最保守的设置
@@ -73,19 +74,20 @@ def setup_jupyter_fonts():
         plt.rcParams['axes.unicode_minus'] = False
         return False
 
+
 def setup_fonts_safe():
     """安全的字体设置，避免中文问题"""
     try:
         # 重置matplotlib默认设置
         mpl.rcParams.update(mpl.rcParamsDefault)
-        
+
         # 设置基本的英文字体
         plt.rcParams['font.family'] = ['DejaVu Sans', 'Arial', 'Helvetica', 'sans-serif']
         plt.rcParams['axes.unicode_minus'] = False
         plt.rcParams['figure.figsize'] = [10, 6]
         plt.rcParams['figure.dpi'] = 100
         plt.rcParams['font.size'] = 12
-        
+
         print("✓ 使用安全的英文字体配置")
         return True
     except Exception as e:
@@ -99,6 +101,7 @@ if not font_success:
     plt.rcParams['font.family'] = ['sans-serif']
 
 device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+
 
 # ==================== 小世界网络生成模块 ====================
 class SWNetworkGenerator(nn.Module):
@@ -148,7 +151,8 @@ class SWNetworkGenerator(nn.Module):
         self.reset(infection_rate, counter_rate)
 
         # 初始化边权重 (可变的)
-        self.edge_weights = torch.ones(self.num_edges, device=device)
+        self.base_edge_weights = torch.ones(self.num_edges, device=device)
+        self.edge_weights = self.base_edge_weights.clone()
 
         # 动态边相关参数
         self.edge_generation_interval = 150  # 每150步生成一次新边
@@ -166,14 +170,14 @@ class SWNetworkGenerator(nn.Module):
         self.critical_edges = None
         self.high_infection_threshold = 0.8  # 高感染阶段阈值
 
-        # ODE参数化传播模型
         self.ode_params = nn.ParameterDict({
-            'beta': nn.Parameter(torch.randn(num_nodes).to(device)),  # 感染率
-            'gamma': nn.Parameter(torch.randn(num_nodes).to(device)),  # 恢复率
-            'mu': nn.Parameter(torch.randn(num_nodes).to(device)),  # 辟谣率
-            'omega': nn.Parameter(torch.randn(num_nodes).to(device)),  # S→C
-            'delta_I': nn.Parameter(torch.randn(num_nodes).to(device)),  # I→C
-            'delta_IC': nn.Parameter(torch.randn(num_nodes).to(device)),  # I→C 的结构继承项
+            'gamma_SI': nn.Parameter(torch.randn(1).to(device)),
+            'gamma_SC': nn.Parameter(torch.randn(1).to(device)),
+            'gamma_IC': nn.Parameter(torch.randn(1).to(device)),
+            'gamma_IR': nn.Parameter(torch.randn(1).to(device)),
+            'phi_SI': nn.Parameter(torch.randn(1).to(device)),
+            'phi_SC': nn.Parameter(torch.randn(1).to(device)),
+            'phi_IC': nn.Parameter(torch.randn(1).to(device)),
         })
 
         # 用于存放每步来自宏观Actor的输出动作 (Delta参数)
@@ -183,6 +187,7 @@ class SWNetworkGenerator(nn.Module):
         self.register_buffer('delta_alpha_SC', torch.zeros(1, device=device))
         self.register_buffer('delta_delta_I', torch.zeros(1, device=device))
         self.register_buffer('delta_delta_IC', torch.zeros(1, device=device))
+        self.register_buffer('delta_gamma_IR', torch.zeros(1, device=device))
 
         # 固定节点位置用于可视化
         self.fixed_pos = nx.spring_layout(self.fixed_base_graph, seed=42)
@@ -197,7 +202,8 @@ class SWNetworkGenerator(nn.Module):
 
         # 重置边索引和权重到初始状态
         self.fixed_edge_index = self.initial_edge_index.clone()
-        self.edge_weights = torch.ones(self.initial_num_edges, device=device)
+        self.base_edge_weights = torch.ones(self.initial_num_edges, device=device)
+        self.edge_weights = self.base_edge_weights.clone()
         self.num_edges = self.initial_num_edges
         # 重置时间步
         self.time_step = 0
@@ -271,9 +277,9 @@ class SWNetworkGenerator(nn.Module):
 
     def get_structure_and_dynamics_representation(self, detach=True):
         if (
-            not detach
-            or self._H_struct_nodes is None
-            or self._H_dyn_graph is None
+                not detach
+                or self._H_struct_nodes is None
+                or self._H_dyn_graph is None
         ):
             return self.refresh_representations(detach=detach)
         return self._H_struct_nodes, self._H_dyn_graph, self._H_dyn_nodes
@@ -391,72 +397,92 @@ class SWNetworkGenerator(nn.Module):
             return all_new_edges, new_weights
 
     def apply_actions(self, suppress_actions, rumor_actions, edge_indices=None):
-        """应用智能体动作到边权重
-
-        Args:
-            suppress_actions: 辟谣者动作列表
-            rumor_actions: 传谣者动作列表
-            edge_indices: 应用动作的边索引列表，如果为None则应用到所有边
-        """
         with torch.no_grad():
-            # 动作映射：0-大幅减少, 1-小幅减少, 2-维持不变, 3-小幅增加, 4-大幅增加
-            action_effects = torch.tensor([0.5, 0.75, 1.0, 1.25, 1.5], device=device)
+            action_effects = torch.tensor(
+                [0.5, 0.75, 1.0, 1.25, 1.5], device=device
+            )
+            suppress_tensor = torch.as_tensor(
+                suppress_actions, dtype=torch.long, device=device
+            ).reshape(-1)
+            rumor_tensor = torch.as_tensor(
+                rumor_actions, dtype=torch.long, device=device
+            ).reshape(-1)
 
             if edge_indices is None:
-                # 应用到所有边
-                suppress_effects = action_effects[torch.tensor(suppress_actions, device=device)]
-                rumor_effects = action_effects[torch.tensor(rumor_actions, device=device)]
-                self.edge_weights = self.edge_weights * suppress_effects * rumor_effects
+                suppress_effects = action_effects[suppress_tensor]
+                rumor_effects = action_effects[rumor_tensor]
+                self.edge_weights = self.base_edge_weights * \
+                                    suppress_effects * rumor_effects
             else:
-                # 只应用到指定的边
-                suppress_effects = action_effects[torch.tensor(suppress_actions, device=device)]
-                rumor_effects = action_effects[torch.tensor(rumor_actions, device=device)]
+                edge_tensor = torch.as_tensor(
+                    edge_indices, dtype=torch.long, device=device
+                ).reshape(-1)
+                if edge_tensor.numel() == 0:
+                    return
 
-                # 确保索引在范围内
-                valid_indices = [idx for idx in edge_indices if idx < len(self.edge_weights)]
-                if valid_indices:
-                    valid_indices_tensor = torch.tensor(valid_indices, device=device)
-                    combined_effects = suppress_effects * rumor_effects
+                num_actions = min(
+                    edge_tensor.numel(), suppress_tensor.numel(), rumor_tensor.numel()
+                )
+                edge_tensor = edge_tensor[:num_actions]
+                suppress_tensor = suppress_tensor[:num_actions]
+                rumor_tensor = rumor_tensor[:num_actions]
 
-                    # 只更新指定边的权重
-                    self.edge_weights[valid_indices_tensor] = \
-                        self.edge_weights[valid_indices_tensor] * combined_effects
+                valid_mask = (edge_tensor >= 0) & (
+                        edge_tensor < self.base_edge_weights.numel()
+                )
+                edge_tensor = edge_tensor[valid_mask]
+                suppress_tensor = suppress_tensor[valid_mask]
+                rumor_tensor = rumor_tensor[valid_mask]
 
-            # 限制边权重范围
+                new_weights = self.base_edge_weights.clone()
+                if edge_tensor.numel() > 0:
+                    combined_effects = action_effects[suppress_tensor] * \
+                                       action_effects[rumor_tensor]
+                    new_weights[edge_tensor] = \
+                        self.base_edge_weights[edge_tensor] * combined_effects
+                self.edge_weights = new_weights
+
             self.edge_weights = torch.clamp(self.edge_weights, 0.1, 5.0)
 
     def ode_func(self, t, states):
-        """ODE函数 """
         device = states.device
 
-        # 提取基础传播参数
-        beta = F.softplus(self.ode_params['beta'])
-        gamma = F.softplus(self.ode_params['gamma'])
-        mu = F.softplus(self.ode_params['mu'])
-        omega = F.softplus(self.ode_params['omega'])
-        delta_I = F.softplus(self.ode_params['delta_I'])
-        delta_IC = F.softplus(self.ode_params['delta_IC'])
-
-        # 提取控制动作产生的参数调整
-        delta_beta = self.delta_beta
-        delta_beta_SI = self.delta_beta_SI
-        delta_alpha_S = self.delta_alpha_S
-        delta_alpha_SC = self.delta_alpha_SC
-        delta_delta_I = self.delta_delta_I
-        delta_delta_IC = self.delta_delta_IC
+        gamma_SI = F.softplus(
+            self.ode_params['gamma_SI'].mean() + self.delta_beta.reshape(())
+        )
+        gamma_SC = F.softplus(
+            self.ode_params['gamma_SC'].mean() + self.delta_alpha_S.reshape(())
+        )
+        gamma_IC = F.softplus(
+            self.ode_params['gamma_IC'].mean() + self.delta_delta_I.reshape(())
+        )
+        gamma_IR = F.softplus(
+            self.ode_params['gamma_IR'].mean() + self.delta_gamma_IR.reshape(())
+        )
+        phi_SI = F.softplus(
+            self.ode_params['phi_SI'].mean() + self.delta_beta_SI.reshape(())
+        )
+        phi_SC = F.softplus(
+            self.ode_params['phi_SC'].mean() + self.delta_alpha_SC.reshape(())
+        )
+        phi_IC = F.softplus(
+            self.ode_params['phi_IC'].mean() + self.delta_delta_IC.reshape(())
+        )
 
         S = states[:, 0]
         I = states[:, 1]
         C = states[:, 2]
         R = states[:, 3]
 
-        edge_index = self.fixed_edge_index
-        edge_weights = self.edge_weights
 
-        total_I_effect = torch.zeros(self.num_nodes, device=device)
-        total_C_effect = torch.zeros(self.num_nodes, device=device)
+        edge_index = torch.cat(
+            [self.fixed_edge_index, self.fixed_edge_index.flip(0)], dim=1
+        )
+        edge_weights = self.edge_weights.repeat(2)
 
-        # 稀疏聚合计算邻居诱导项
+        neighbor_I_effect = torch.zeros(self.num_nodes, device=device)
+        neighbor_C_effect = torch.zeros(self.num_nodes, device=device)
+
         batch_size = 1000
         for i in range(0, edge_index.size(1), batch_size):
             end_idx = min(i + batch_size, edge_index.size(1))
@@ -466,43 +492,61 @@ class SWNetworkGenerator(nn.Module):
             source_nodes = batch_edges[0]
             target_nodes = batch_edges[1]
 
-            I_contrib = I[source_nodes] * batch_weights
-            total_I_effect.index_add_(0, target_nodes, I_contrib)
-            C_contrib = C[source_nodes] * batch_weights
-            total_C_effect.index_add_(0, target_nodes, C_contrib)
+            neighbor_I_effect.index_add_(
+                0, target_nodes, I[source_nodes] * batch_weights
+            )
+            neighbor_C_effect.index_add_(
+                0, target_nodes, C[source_nodes] * batch_weights
+            )
 
-        # 受控动力方程 (公式5) - 采用节点级聚合 (微观-宏观的桥梁)
-        # dS_i / dt = - (β_S + Δβ_S + (β_SI + Δβ_SI)*Σ(a*I)) * S_i - (α_S + Δα_S + (α_SC + Δα_SC)*Σ(a*C)) * S_i
-        dS = - (beta + delta_beta + (beta + delta_beta_SI) * total_I_effect) * S \
-             - (omega + delta_alpha_S + (omega + delta_alpha_SC) * total_C_effect) * S
+        # Local rates whose population averages form dS/dt, ..., dR/dt in Eq. (3).
+        S_to_I = gamma_SI + phi_SI * neighbor_I_effect
+        S_to_C = gamma_SC + phi_SC * neighbor_C_effect
+        I_to_C = gamma_IC + phi_IC * neighbor_C_effect
 
-        # dI_i / dt = (β_S + Δβ_S + (β_SI + Δβ_SI)*Σ(a*I)) * S_i - (δ_I + Δδ_I + (δ_IC + Δδ_IC)*Σ(a*C) + γ) * I_i
-        dI = (beta + delta_beta + (beta + delta_beta_SI) * total_I_effect) * S \
-             - (delta_I + delta_delta_I + (delta_IC + delta_delta_IC) * total_C_effect + gamma) * I
-
-        # dC_i / dt = (α_S + Δα_S + (α_SC + Δα_SC)*Σ(a*C)) * S_i + (δ_I + Δδ_I + (δ_IC + Δδ_IC)*Σ(a*C)) * I_i
-        dC = (omega + delta_alpha_S + (omega + delta_alpha_SC) * total_C_effect) * S \
-             + (delta_I + delta_delta_I + (delta_IC + delta_delta_IC) * total_C_effect) * I
-
-        # dR_i / dt = γ * I_i
-        dR = gamma * I
+        dS = -(S_to_I + S_to_C) * S
+        dI = S_to_I * S - (I_to_C + gamma_IR) * I
+        dC = S_to_C * S + I_to_C * I
+        dR = gamma_IR * I
 
         return torch.stack([dS, dI, dC, dR], dim=1)
 
     def step(self, macro_actions=None, controlled_edge_weights=None):
-        """执行一步ODE求解 - 优化内存版本"""
-        # 1. 更新宏动作参数
+        """Advance the SICR process by one controlled transition step."""
+        # 1. Update network-level actions. The seventh entry is optional so the
+        # existing six-action controller remains backward compatible.
         if macro_actions is not None:
+            macro_actions = torch.as_tensor(
+                macro_actions,
+                dtype=self.node_states.dtype,
+                device=self.node_states.device,
+            ).reshape(-1)
+            if macro_actions.numel() < 6:
+                raise ValueError(
+                    'macro_actions must contain at least six controlled terms'
+                )
             self.delta_beta = macro_actions[0]  # Δβ_S
             self.delta_beta_SI = macro_actions[1]  # Δβ_SI
             self.delta_alpha_S = macro_actions[2]  # Δα_S
             self.delta_alpha_SC = macro_actions[3]  # Δα_SC
             self.delta_delta_I = macro_actions[4]  # Δδ_I
             self.delta_delta_IC = macro_actions[5]  # Δδ_IC
+            self.delta_gamma_IR = (
+                macro_actions[6] if macro_actions.numel() >= 7
+                else torch.zeros((), dtype=macro_actions.dtype, device=device)
+            )
 
-        # 2. 更新受控边权重 (w_rumor * w_counter)
+        # 2. Optionally provide the complete action-conditioned edge weights.
         if controlled_edge_weights is not None:
-            self.edge_weights = torch.clamp(controlled_edge_weights, 0.1, 5.0)
+            self.edge_weights = torch.clamp(
+                torch.as_tensor(
+                    controlled_edge_weights,
+                    dtype=self.node_states.dtype,
+                    device=self.node_states.device,
+                ).reshape(-1),
+                0.1,
+                5.0,
+            )
 
         # 3. 使用ODE求解器演化
         t_span = [0, 1]
@@ -518,9 +562,16 @@ class SWNetworkGenerator(nn.Module):
         )
 
         new_states = states[-1]
-        new_states = torch.clamp(new_states, 0.0, 1.0)
+        new_states = torch.clamp_min(new_states, 0.0)
         row_sums = new_states.sum(dim=1, keepdim=True)
-        self.node_states = new_states / (row_sums + 1e-8)
+        safe_sums = row_sums.clamp_min(1e-8)
+        normalized_states = new_states / safe_sums
+        invalid_rows = row_sums.squeeze(1) <= 1e-8
+        susceptible_fallback = torch.zeros_like(normalized_states)
+        susceptible_fallback[:, 0] = 1.0
+        self.node_states = torch.where(
+            invalid_rows.unsqueeze(1), susceptible_fallback, normalized_states
+        )
 
         self.time_step += 1
         infection_rate = self.node_states[:, 1].mean().item()
@@ -534,8 +585,8 @@ class SWNetworkGenerator(nn.Module):
 
         # 使用指定颜色
         color_map = {
-            0: 'blue',   # S: 蓝色
-            1: 'red',    # I: 红色
+            0: 'blue',  # S: 蓝色
+            1: 'red',  # I: 红色
             2: 'green',  # C: 绿色
             3: 'yellow'  # R: 黄色
         }
@@ -725,10 +776,25 @@ class SWNetworkGenerator(nn.Module):
                 # 可以选择进行参数插值，这里简单处理为不加载
                 return False
 
-            # 加载参数
+            # Load current parameter names, with compatibility for checkpoints
+            # produced by the previous beta/gamma/omega/delta naming scheme.
+            legacy_keys = {
+                'gamma_SI': 'beta',
+                'gamma_SC': 'omega',
+                'gamma_IC': 'delta_I',
+                'gamma_IR': 'gamma',
+                'phi_IC': 'delta_IC',
+            }
             for key in self.ode_params.keys():
-                if key in checkpoint['ode_params']:
-                    self.ode_params[key].data.copy_(checkpoint['ode_params'][key].to(device))
+                source_key = key if key in checkpoint['ode_params'] else legacy_keys.get(key)
+                if source_key is not None and source_key in checkpoint['ode_params']:
+                    source = checkpoint['ode_params'][source_key]
+                    if source.numel() == self.ode_params[key].numel():
+                        self.ode_params[key].data.copy_(source.to(device))
+                    elif self.ode_params[key].numel() == 1:
+                        self.ode_params[key].data.copy_(
+                            source.mean().reshape(1).to(device)
+                        )
 
             # 加载训练信息
             if 'training_time' in checkpoint:
@@ -930,16 +996,15 @@ class SWNetworkGenerator(nn.Module):
         print("\n验证ODE参数...")
 
         with torch.no_grad():
-            # 检查参数范围
-            beta = F.softplus(self.ode_params['beta'])
-            gamma = F.softplus(self.ode_params['gamma'])
-            mu = F.softplus(self.ode_params['mu'])
-            omega = F.softplus(self.ode_params['omega'])
-
-            print(f"beta范围: [{beta.min().item():.4f}, {beta.max().item():.4f}]")
-            print(f"gamma范围: [{gamma.min().item():.4f}, {gamma.max().item():.4f}]")
-            print(f"mu范围: [{mu.min().item():.4f}, {mu.max().item():.4f}]")
-            print(f"omega范围: [{omega.min().item():.4f}, {omega.max().item():.4f}]")
+            positive_params = {
+                key: F.softplus(param)
+                for key, param in self.ode_params.items()
+            }
+            for key, value in positive_params.items():
+                print(
+                    f"{key} range: [{value.min().item():.4f}, "
+                    f"{value.max().item():.4f}]"
+                )
 
             # 模拟验证
             initial_states = self.node_states.clone()
@@ -962,10 +1027,10 @@ class SWNetworkGenerator(nn.Module):
             print(f"平均感染状态变化: {avg_infection_change:.6f}")
 
             return {
-                'beta_range': (beta.min().item(), beta.max().item()),
-                'gamma_range': (gamma.min().item(), gamma.max().item()),
-                'mu_range': (mu.min().item(), mu.max().item()),
-                'omega_range': (omega.min().item(), omega.max().item()),
+                'parameter_ranges': {
+                    key: (value.min().item(), value.max().item())
+                    for key, value in positive_params.items()
+                },
                 'avg_infection_change': avg_infection_change
             }
 
@@ -1002,6 +1067,7 @@ def pretrain_with_save():
         network2._print_ode_params_stats()
 
     return network, losses, save_path
+
 
 if __name__ == "__main__":
     trained_network, loss_history, param_file = pretrain_with_save()
