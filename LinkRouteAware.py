@@ -9,7 +9,6 @@ from torch_geometric import nn as geom_nn
 
 # ==================== 双视图图神经网络 ====================
 class LinkRouteAwareGNN(nn.Module):
-    """链路-路由感知的双视图图神经网络"""
 
     def __init__(self, node_dim, edge_dim, hidden_dim, num_layers=3):
         super().__init__()

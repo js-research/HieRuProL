@@ -216,7 +216,6 @@ class Actor(nn.Module):
         self.last_action_probs = None
 
     def _prepare_edge_features(self, edge_features):
-        """兼容 9 维旧边特征与 17 维结构增强边特征。"""
         if edge_features.size(1) < self.base_edge_dim:
             edge_features = F.pad(
                 edge_features,

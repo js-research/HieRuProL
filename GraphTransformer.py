@@ -70,7 +70,6 @@ class GraphTransformer(nn.Module):
         x, edge_index, edge_attr = data.x, data.edge_index, data.edge_attr
         num_nodes = x.size(0)  # 动态获取节点数
 
-        # 确保edge_attr是二维张量 [num_edges, 1]
         if edge_attr is not None and edge_attr.dim() == 1:
             edge_attr = edge_attr.unsqueeze(-1)
 

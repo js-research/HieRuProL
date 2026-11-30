@@ -106,8 +106,7 @@ def calculate_distribution_similarity(pred_probs, true_actions, action_dim=5):
     
     # 使用Jensen-Shannon散度计算分布相似度
     js_distance = jensenshannon(pred_distribution, true_distribution)
-    
-    # JS散度范围为0-1，转换为相似度 (1 - JS距离)
+
     similarity = 1.0 - js_distance
     
     return similarity, true_distribution, pred_distribution
